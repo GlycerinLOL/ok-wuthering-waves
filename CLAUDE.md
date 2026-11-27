@@ -75,9 +75,9 @@ Claude Code 不會自動載入 `.agents/skills/`，依任務手動讀對應 `SKI
 - **coco-ww 也是上游**：每次同步 ok-oldking 時一併檢查，不能只看 `upstream/master`。
   - 檢查新版：`git ls-remote --tags https://github.com/wk321425/coco-ww.git`，與下面的「已併入」比對；有新 tag 就 fetch 到 `refs/coco/vX`，看 `git diff -w refs/coco/<已併入> refs/coco/<新版>`。
   - 只挑移植，不整包 merge：coco 底子是 ok-oldking v3.8.0 並 vendored `ok/`、`pyappify/`。先查改動是否已在 ok-oldking 或目前安裝的 ok-script 內。
-  - 已併入：v1.0.6（4b4f5e0a，部分）。已評估未併：v1.0.7（08f5cbe2，2026-11-24）。併入或評估後更新這一行。
-  - v1.0.7 評估：ok-script 兩項（錯誤截圖、後台輸入不重複 activate）已在 ok-script 3.0.11；`_travel_to_nearest_waypoint` 已有（upstream #1849）。可移植：`src/net_ssl.py` + `CharacterCodeTab` 工坊請求（獨立小改）；`MacroKit.py` + `CustomCharLoader` 內聯/收回 + `BaseChar.precise_wait`/`PreciseWaitPaused` + `release_held_inputs(wait_pause)`（同一組，現有自帶 `macro_wait` 的隊伍代碼用不到）。不拿：線上更新/release index/workflow、`pyappify/`、`ok/`、configs/ 隊伍軸。
-  - 未併 MacroKit 前：coco 匯出的 zip 已內聯可匯入；但直接複製 coco v1.0.7 `configs/custom_teams` 的 `.py` 會因 `from src.combat.MacroKit import` 失敗。
+  - 已併入：v1.0.11（617e09af，2026-11-27，部分：recorder 復盤頁、MacroKit 組＋HUD 看門狗、`src/task/con_ring.py` 協奏防誤判）。下次 3-way 以 `refs/coco/v1.0.11` 當 base。併入或評估後更新這一行。
+  - v1.0.7–v1.0.11 未拿：`src/net_ssl.py` + `CharacterCodeTab` 工坊請求（獨立小改，可再移植）；Lily/Suisui/set_key/傳送等待（ok-oldking 已有）；`tests/test_team_code.py`（掃 coco 自己的 configs/）。`tests/test_macrokit.py` 改用 `tests/fixtures/macrokit_teams/` 假隊伍，不讀 configs/。
+  - v1.0.7 評估（歷史）：ok-script 兩項（錯誤截圖、後台輸入不重複 activate）已在 ok-script 3.0.11；`_travel_to_nearest_waypoint` 已有（upstream #1849）。可移植：`src/net_ssl.py` + `CharacterCodeTab` 工坊請求（獨立小改）；`MacroKit.py` + `CustomCharLoader` 內聯/收回 + `BaseChar.precise_wait`/`PreciseWaitPaused` + `release_held_inputs(wait_pause)`（同一組，現有自帶 `macro_wait` 的隊伍代碼用不到）。不拿：線上更新/release index/workflow、`pyappify/`、`ok/`、configs/ 隊伍軸。
 - 功能開 branch（`feat/...`、`fix/...`），完成後 merge 回 master。
 - 降低衝突：優先新增檔案，少改熱檔（`BaseCombatTask.py`、`BaseWWTask.py`、`FarmEchoTask.py`、`CharFactory.py`、`BaseChar.py`）；`config.py` 任務清單只在尾端追加；不做順手格式化/重構。
 - 本檔用 `git add -f CLAUDE.md` 追蹤（上游 `.gitignore` 忽略它，同步不會衝突）。不要改上游 `.gitignore`；本機雜項（`.omc/`）放 `.git/info/exclude`。

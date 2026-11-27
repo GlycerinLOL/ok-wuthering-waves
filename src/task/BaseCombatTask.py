@@ -1,18 +1,22 @@
 import re
 import time
 import unicodedata
+from decimal import Decimal, ROUND_UP, ROUND_DOWN
 
 import cv2
 import numpy as np
 
 from ok import Logger
+from ok import color_range_to_bound
 from ok import safe_get
 from src import text_white_color
 from src.char import BaseChar
 from src.char.BaseChar import SwitchPriority, dot_color, CharPerformTimeout  # noqa
 from src.char.CharFactory import apply_team_char_classes, get_char_by_pos
 from src.combat.CombatCheck import CombatCheck
+from src.task import con_ring
 from src.task.BaseWWTask import isolate_white_text_to_black, binarize_for_matching
+from src.task.con_ring import con_colors, con_hud_visible  # noqa: con_colors 老队伍代码从这里 import
 
 logger = Logger.get_logger(__name__)
 cd_regex = re.compile(r'\d{1,2}\.\d')
@@ -53,6 +57,8 @@ class BaseCombatTask(CombatCheck):
     """基础战斗任务类，封装了游戏"鸣潮"中角色自动化操作的通用逻辑。"""
     CD_OCR_REFERENCE_ASPECT_RATIO = 16 / 9
     hot_key_verified = False  # 热键是否已验证
+    # 旧协奏算法记的满环面积。现在的读数不用它, 也不再更新; 留着给直接读它的老队伍代码 (见 count_rings)
+    con_full_size = None
     freeze_durations = []  # 记录冻结/卡肉的持续时间
 
     def __init__(self, *args, **kwargs):
@@ -1105,14 +1111,22 @@ class BaseCombatTask(CombatCheck):
         self._held().discard(('mouse', key))
         return super().mouse_up(name=name, key=key)
 
-    def release_held_inputs(self):
+    def release_held_inputs(self, wait_pause=True):
+        """松开记着的按键。wait_pause=False: 暂停中也马上发 (send_key_up 发键前会等到解除暂停)。"""
         held = list(self._held())
         for kind, key in held:
             try:
-                if kind == 'mouse':
-                    self.mouse_up(key=key)
+                if wait_pause:
+                    if kind == 'mouse':
+                        self.mouse_up(key=key)
+                    else:
+                        self.send_key_up(key)
                 else:
-                    self.send_key_up(key)
+                    self._held().discard((kind, key))
+                    if kind == 'mouse':
+                        self.executor.interaction.mouse_up(key=key)
+                    else:
+                        self.executor.interaction.send_key_up(self.validate_key(key))
             except Exception as e:
                 logger.debug(f'release_held_inputs {kind} {key} failed {e}')
         if held:
@@ -1307,6 +1321,10 @@ class BaseCombatTask(CombatCheck):
                 if percent > best_percentage:
                     best_percentage = percent
                     best_index = i
+            if not con_hud_visible(box.crop_frame(self.frame)):
+                # 这帧没 HUD (大招过场、整屏特效): 按颜色认的属性不可信, 先不记, 下回再认。
+                # 记错了这个角色整场按错的颜色读协奏, 一直读不满
+                return best_index
             self.get_current_char().ring_index = best_index
             self.log_debug(
                 f'_ensure_ring_index {self.get_current_char()} to {self.get_current_char().ring_index} {con_templates[best_index]}')
@@ -1324,13 +1342,11 @@ class BaseCombatTask(CombatCheck):
     def get_current_con(self):
         """获取当前角色的协奏值百分比。
 
-        The concerto bar is a coloured arc on a grey track. It does not fill as a
-        single clockwise sweep, so the value is the share of the ring's angle
-        covered by element-coloured pixels. This needs no per-resolution
-        calibration and counts short arcs that a minimum-area filter would drop.
+        按环上被属性色覆盖的角度算, 不用按分辨率标定; 看不到 HUD (大招过场、整屏特效) 读 0。
+        算法和防误判见 src/task/con_ring.py。
 
         Returns:
-            float: 协奏值百分比 (0.0 到 1.0)。只有整圈都被覆盖时才返回 1。
+            float: 协奏值百分比 (0.0 到 1.0)。只有整圈都覆盖时才返回 1。
         """
         box = self.get_con_box()
         target_index = self._ensure_ring_index()
@@ -1340,41 +1356,103 @@ class BaseCombatTask(CombatCheck):
         return percent
 
     def measure_con_arc(self, image, ring_index):
-        """Return the fraction (0..1) of the concerto ring covered by its element colour.
+        """协奏框截图 -> 协奏 (0~1)。同上游 v3.8.15 的同名方法, 另加了防误判, 见 src/task/con_ring.py。
 
         Args:
-            image (numpy.ndarray): BGR crop of the con box (``get_con_box``).
-            ring_index (int): Index into ``con_colors`` / ``Elements``.
+            image (numpy.ndarray): 协奏框的 BGR 截图 (``get_con_box``)。
+            ring_index (int): 属性下标, 同 ``con_colors`` / ``Elements``。
         """
-        if image is None or image.size == 0 or ring_index < 0:
-            return 0
+        return con_ring.measure_con_arc(image, ring_index)
+
+    def count_rings(self, image, color_range, min_area):
+        """旧协奏算法: 在指定图像区域内计算特定颜色范围的能量环数量和状态。
+
+        get_current_con 已经不用它了。留着给直接调它的老队伍代码 (配合 con_full_size 算面积比)。
+
+        Args:
+            image (numpy.ndarray): 要分析的图像 (通常是协奏值UI区域的截图)。
+            color_range (dict): 目标颜色范围。
+            min_area (float): 认为是有效能量环的最小面积。
+
+        Returns:
+            tuple: (检测到的区域面积 (int), 是否为完整环 (bool))。
+        """
+        # Define the color range
+        lower_bound, upper_bound = color_range_to_bound(color_range)
+        masked_image = image.copy()
         h, w = image.shape[:2]
-        center_y, center_x = (h - 1) / 2, (w - 1) / 2
-        hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
-        yy, xx = np.mgrid[0:h, 0:w]
-        distance = np.hypot(yy - center_y, xx - center_x)
-        band = (distance >= h * CON_RING_INNER_RATIO) & (distance <= h * CON_RING_OUTER_RATIO + 1)
-        hue_diff = np.abs(hsv[..., 0].astype(np.int16) - con_hues[ring_index])
-        hue_diff = np.minimum(hue_diff, 180 - hue_diff)
-        mask = (band & (hue_diff <= CON_HUE_TOLERANCE) & (hsv[..., 1] >= CON_MIN_SATURATION)
-                & (hsv[..., 2] >= CON_MIN_VALUE))
-        angles = (np.degrees(np.arctan2(xx - center_x, center_y - yy)) + 360) % 360
-        bin_size = 360 / CON_ANGLE_BINS
-        counts = np.bincount((angles[mask] / bin_size).astype(int) % CON_ANGLE_BINS,
-                             minlength=CON_ANGLE_BINS)
-        covered = counts >= CON_MIN_PIXELS_PER_BIN
-        if covered.all():
-            return 1
-        if not covered.any():
-            return 0
-        # Bridge single-bin gaps left by the white tick marks crossing the ring.
-        bridged = covered.copy()
-        for i in range(CON_ANGLE_BINS):
-            if not covered[i] and covered[i - 1] and covered[(i + 1) % CON_ANGLE_BINS]:
-                bridged[i] = True
-        if bridged.all():
-            return 1
-        return min(float(bridged.sum()) / CON_ANGLE_BINS, 0.99)
+        center = (w // 2, h // 2)
+
+        # draw mask
+        r1, r2 = h * 0.35119, h * 0.42261
+        r1 = Decimal(str(r1)).quantize(Decimal('0'), rounding=ROUND_DOWN)
+        r2 = Decimal(str(r2)).quantize(Decimal('0'), rounding=ROUND_UP)
+
+        ring_mask = np.zeros((h, w), dtype=np.uint8)
+        cv2.circle(ring_mask, center, int(r2), 255, -1)
+        cv2.circle(ring_mask, center, int(r1), 0, -1)
+        masked_image = cv2.bitwise_and(masked_image, masked_image, mask=ring_mask)
+
+        # Perform closing operation (Dilation followed by Erosion)
+        raw_mask = cv2.inRange(masked_image, lower_bound, upper_bound)
+        kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
+        closed_mask = cv2.morphologyEx(raw_mask, cv2.MORPH_CLOSE, kernel)
+        closed_mask[center[1] - 1:center[1] + 2, center[0] + 1:] = \
+            raw_mask[center[1] - 1:center[1] + 2, center[0] + 1:]
+
+        # Find connected components
+        num_labels, labels, stats, centroids = cv2.connectedComponentsWithStats(closed_mask, connectivity=8)
+
+        # Function to check if a component forms a ring
+        def is_full_ring(component_mask):
+            # Find contours
+            contours, _ = cv2.findContours(component_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            if len(contours) != 1:
+                return False
+            contour = contours[0]
+
+            # Check if the contour is closed by checking if the start and end points are the same
+            # if cv2.arcLength(contour, True) > 0:
+            #     return True
+            # Approximate the contour with polygons.
+            epsilon = 0.05 * cv2.arcLength(contour, True)
+            approx = cv2.approxPolyDP(contour, epsilon, True)
+
+            # Check if the polygon is closed (has no gaps) and has a reasonable number of vertices for a ring.
+            if not cv2.isContourConvex(approx) or len(approx) < 4:
+                return False
+
+            # All conditions met, likely a close ring.
+            return True
+
+        # output_image = image.copy()
+        # Iterate over each component
+        ring_count = 0
+        is_full = False
+        the_area = 0
+        for label in range(1, num_labels):
+            x, y, width, height, area = stats[label, :5]
+            bounding_box_area = width * height
+            component_mask = (labels == label).astype(np.uint8) * 255
+            # color = colors[label % len(colors)]
+            # mask = labels == label
+            # output_image[mask] = color
+            if bounding_box_area >= min_area:
+                # Select a color from the list based on the label index
+                if is_full_ring(component_mask):
+                    is_full = True
+                the_area = area
+                ring_count += 1
+
+        # Save or display the image with contours
+        # cv2.imwrite(fr'test\count_rings_{is_full}_{self.screen_width}_mask.png', output_image)
+        # cv2.imwrite(fr'test\count_rings_{is_full}_{self.screen_width}.png', masked_image)
+        if ring_count > 1:
+            is_full = False
+            the_area = 0
+            self.logger.warning(f'is_con_full found multiple rings {ring_count}')
+
+        return the_area, is_full
 
     def update_lib_portrait_icon(self):
         # self.ensure_con_lib_boxes()
@@ -1396,53 +1474,7 @@ white_color = {  # 用于检测UI元素可用状态的白色颜色范围。
     'b': (253, 255)  # Blue range
 }
 
-con_colors = [  # 不同角色属性的协奏值能量环的颜色范围列表。
-    {
-        'r': (205, 235),
-        'g': (190, 222),  # for yellow spectro
-        'b': (90, 130)
-    },
-    {
-        'r': (150, 190),  # Red range
-        'g': (95, 140),  # Green range for purple electric
-        'b': (210, 249)  # Blue range
-    },
-    {
-        'r': (200, 230),  # Red range
-        'g': (100, 130),  # Green range    for red fire
-        'b': (75, 105)  # Blue range
-    },
-    {
-        'r': (60, 95),  # Red range
-        'g': (150, 180),  # Green range    for blue ice
-        'b': (210, 245)  # Blue range
-    },
-    {
-        'r': (70, 110),  # Red range
-        'g': (215, 250),  # Green range    for green wind
-        'b': (155, 190)  # Blue range
-    },
-    {
-        'r': (190, 220),  # Red range
-        'g': (65, 105),  # Green range    for havoc
-        'b': (145, 175)  # Blue range
-    }
-]
-
-def _con_color_hue(color_range):
-    center = np.uint8([[[sum(color_range['b']) // 2, sum(color_range['g']) // 2, sum(color_range['r']) // 2]]])
-    return int(cv2.cvtColor(center, cv2.COLOR_BGR2HSV)[0, 0, 0])
-
-
-con_hues = [_con_color_hue(color_range) for color_range in con_colors]  # OpenCV hue (0-179) per element
 MAX_SUPPORT_CHAIN_WITHOUT_INTRO = 1  # support-to-support switches without intro before returning to main DPS
-CON_RING_INNER_RATIO = 0.35119  # ring band radius as a fraction of the con box height
-CON_RING_OUTER_RATIO = 0.42261
-CON_ANGLE_BINS = 72  # 5 degrees per bin
-CON_HUE_TOLERANCE = 8
-CON_MIN_SATURATION = 100  # filled arc ~130-160; the empty grey track is ~40-65
-CON_MIN_VALUE = 170  # filled arc ~215-235; the empty track is ~120-170
-CON_MIN_PIXELS_PER_BIN = 3
 
 con_templates = [  # 协奏值能量环的模板名称列表 (对应 `con_colors`)。
     'con_spectro',
