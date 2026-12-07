@@ -1,5 +1,6 @@
 import time
 import unittest
+from unittest.mock import patch, PropertyMock
 from config import config
 from ok.test.TaskTestCase import TaskTestCase
 from src.char.BaseChar import BaseChar
@@ -173,6 +174,22 @@ class TestCombatCheck(TaskTestCase):
 
         self.assertFalse(result)
         self.assertLess(elapsed, 3.0)
+
+    def test_retarget_releases_held_attack(self):
+        task = AutoCombatTask.__new__(AutoCombatTask)
+        released = []
+        executor = type('E', (), {'interaction': type('I', (), {
+            'mouse_up': lambda self, key='left': released.append(key)})()})()
+        task._held().add(('mouse', 'left'))
+        task.has_target = lambda: False
+        task.middle_click = lambda **kwargs: None
+        task.next_frame = lambda: None
+        task.is_browser = lambda: False
+
+        with patch.object(AutoCombatTask, 'executor', new_callable=PropertyMock, return_value=executor):
+            self.assertFalse(task.target_enemy(wait=True, time_out=0.05))
+        self.assertEqual(released, ['left'])
+        self.assertEqual(task._held(), set())
 
     def _browser_in_combat_task(self, has_health):
         task = AutoCombatTask.__new__(AutoCombatTask)

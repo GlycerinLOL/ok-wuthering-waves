@@ -444,6 +444,8 @@ class CombatCheck(BaseWWTask):
             else:
                 timeout = self.target_enemy_time_out if time_out is None else time_out
                 logger.info(f'target lost try retarget {timeout}')
+                # 没目标了还按着攻击/技能键, 找目标这几秒角色会一直空挥(战斗结束后还在打)
+                self.release_held_inputs(wait_pause=False)
                 start = time.time()
                 health_lost_start = None
                 while time.time() - start < timeout:
