@@ -2,6 +2,7 @@
 
 import faulthandler
 import os
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -22,7 +23,14 @@ def main():
     # needs OCR. Template-only tests never start the native model loader.
     with patch('ok.task.TaskExecutor.TaskExecutor.init_default_ocr', lambda self: None), \
             patch('ok.task.task.BaseTask.tr', translate_for_test):
-        unittest.main(module=None, verbosity=2)
+        # Tests must never read or write the user's configs/: TestChar's hotkey detection
+        # used to save Echo Key = r there. Test modules copy config.config on import,
+        # so point it at a throwaway folder before unittest imports them.
+        with tempfile.TemporaryDirectory(prefix='okww-test-configs-', ignore_cleanup_errors=True) as folder:
+            from config import config
+            from ok.util.config import Config
+            config['config_folder'] = Config.config_folder = folder
+            unittest.main(module=None, verbosity=2)
 
 
 if __name__ == '__main__':

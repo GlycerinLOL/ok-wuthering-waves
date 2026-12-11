@@ -42,8 +42,8 @@ from src.gui.CharacterCodeTab import (
     STATE_DOT_SIZE, CharacterCodeTab, ExportTeamDialog, ImportTeamDialog, TeamInfoDialog,
     TeamSelectionDialog, WorkshopDialog, fetch_all_workshop_teams, fetch_workshop_codes,
     team_state_color, workshop_team_slug, download_workshop_archive,
-    WORKSHOP_BASE_URLS, WORKSHOP_TIMEOUT, WORKSHOP_USER_AGENT,
 )
+from src.char.Workshop import WORKSHOP_BASE_URLS, WORKSHOP_TIMEOUT, WORKSHOP_USER_AGENT
 
 
 def workshop_team_url(team):
@@ -246,8 +246,8 @@ class TestCharacterCodeTab(unittest.TestCase):
                 return json.dumps(payload).encode("utf-8")
 
         with (
-            patch("src.gui.CharacterCodeTab.urlopen", return_value=Response()) as open_url,
-            patch("src.gui.CharacterCodeTab.logger.info") as log_info,
+            patch("src.char.Workshop.open_url", return_value=Response()) as open_url,
+            patch("src.char.Workshop.logger.info") as log_info,
         ):
             codes = fetch_workshop_codes((Aemeath, Augusta, Baizhi))
         self.assertEqual([code["name"] for code in codes], ["newer", "older"])
@@ -261,13 +261,13 @@ class TestCharacterCodeTab(unittest.TestCase):
 
     def test_workshop_404_is_an_empty_list(self):
         error = HTTPError("https://example.invalid", 404, "Not Found", {}, None)
-        with patch("src.gui.CharacterCodeTab.urlopen", side_effect=error):
+        with patch("src.char.Workshop.open_url", side_effect=error):
             self.assertEqual(fetch_workshop_codes((Aemeath, Augusta, Baizhi)), [])
 
     def test_workshop_index_sends_app_user_agent(self):
         payload = {"teams": [{"team": "Test team", "members": ["Aemeath"],
                               "codes": [{"name": "Test code", "timestamp": 1}]}]}
-        with patch("src.gui.CharacterCodeTab.urlopen") as open_url:
+        with patch("src.char.Workshop.open_url") as open_url:
             open_url.return_value.__enter__.return_value.read.return_value = json.dumps(payload).encode()
             codes = fetch_all_workshop_teams()
 
@@ -281,8 +281,8 @@ class TestCharacterCodeTab(unittest.TestCase):
     def test_workshop_archive_downloads_by_filename_from_workshop_repo(self):
         # fork(coco-ww): the index's downloadUrl is ignored; only the filename is used, under codes/ in the repo
         with (
-            patch("src.gui.CharacterCodeTab.urlopen") as open_url,
-            patch("src.gui.CharacterCodeTab.inspect_team_archive") as inspect,
+            patch("src.char.Workshop.open_url") as open_url,
+            patch("src.char.Workshop.inspect_team_archive") as inspect,
         ):
             open_url.return_value.__enter__.return_value.read.return_value = b"archive contents"
             inspect.side_effect = lambda path: path.read_bytes()
@@ -296,7 +296,7 @@ class TestCharacterCodeTab(unittest.TestCase):
         self.assertEqual(open_url.call_args.kwargs, {"timeout": WORKSHOP_TIMEOUT})
 
     def test_workshop_archive_rejects_non_zip_filename(self):
-        with patch("src.gui.CharacterCodeTab.urlopen") as open_url:
+        with patch("src.char.Workshop.open_url") as open_url:
             with self.assertRaises(ValueError):
                 download_workshop_archive({"filename": "team.py"})
         open_url.assert_not_called()
