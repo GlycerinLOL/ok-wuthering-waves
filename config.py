@@ -181,7 +181,10 @@ config = {
     'gui_icon': 'icons/icon.png',
     'global_configs': [basic_config_option, key_config_option, char_config_option, monthly_card_config_option],
     'custom_tabs': [  # fork: restored (removed upstream in v3.7.15); workshop server is offline
+        ["src.gui.HomeTab", "HomeTab"],  # fork: from coco-ww
+        ["src.gui.DashboardTab", "DashboardTab"],  # fork: from coco-ww
         ["src.gui.CharacterCodeTab", "CharacterCodeTab"],
+        ["src.gui.EndgameTab", "EndgameTab"],  # fork: from coco-ww v2.0 自动打本
         ["src.recorder.RecorderTab", "AxisRecorderTab"],  # fork: from coco-ww
     ],
     'ocr': {
@@ -310,6 +313,10 @@ config = {
         ["src.task.GardenTask", "GardenTask"],
         ["src.task.TacetEliminationTask", "TacetEliminationTask"],
         # ["src.task.DiagnosisTask", "DiagnosisTask"],
+        # fork(coco-ww v2.0): 自动深塔/矩阵/海墟, 从「自动打本」页启动
+        ["src.task.TowerTask", "TowerTask"],
+        ["src.task.MatrixTask", "MatrixTask"],
+        ["src.task.WastesTask", "WastesTask"],
     ], 'trigger_tasks': [
         ["src.task.AutoCombatTask", "AutoCombatTask"],
         ["src.task.AutoPickTask", "AutoPickTask"],
